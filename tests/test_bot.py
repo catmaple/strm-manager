@@ -760,6 +760,35 @@ class TelegramSearchTests(unittest.TestCase):
             telegram_bot.pending_actions.update(previous_pending)
             telegram_bot.ALLOWED = original_allowed
 
+    def test_dynamic_add_skips_preplayback_route_probe_and_selection(self):
+        candidate = {
+            "name": "Example Show",
+            "full": "Example Show",
+            "season": 1,
+            "explicit": True,
+            "year": "2024",
+            "kind": "tv",
+            "lines": [
+                {"label": "Short", "eps": [("第1集", "https://one.example/1.m3u8")]},
+                {
+                    "label": "Complete",
+                    "eps": [
+                        ("第1集", "https://two.example/1.m3u8"),
+                        ("第2集", "https://two.example/2.m3u8"),
+                    ],
+                },
+            ],
+        }
+        telegram_bot.cfg["playback"] = {"dynamic": True, "token": "p" * 32}
+
+        with patch.object(telegram_bot.probe, "rank") as rank, patch.object(
+            telegram_bot, "do_add"
+        ) as do_add:
+            telegram_bot.show_add_sources(123, candidate)
+
+        rank.assert_not_called()
+        do_add.assert_called_once_with(123, candidate, candidate["lines"][1])
+
     def test_direct_add_search_still_requires_route_selection(self):
         candidate = {
             "name": "Example Movie",

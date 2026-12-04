@@ -9,6 +9,25 @@ import probe
 
 
 class ProbeTests(unittest.TestCase):
+    def test_available_checks_first_segment_of_selected_hls_variant(self):
+        master = (
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\n"
+            "variant/index.m3u8\n"
+        )
+        media = "#EXTM3U\n#EXTINF:4,\nseg1.ts\n#EXTINF:4,\nseg2.ts\n"
+        with unittest.mock.patch.object(
+            probe, "_get_text", side_effect=[(master, 0.1), (media, 0.1)]
+        ), unittest.mock.patch.object(
+            probe, "_download", return_value=(1024, 0.1, True)
+        ) as download:
+            result = probe.available("https://media.example/index.m3u8")
+
+        self.assertTrue(result)
+        download.assert_called_once()
+        self.assertEqual(
+            download.call_args.args[0], "https://media.example/variant/seg1.ts"
+        )
+
     def test_master_playlist_returns_resolution_for_selected_variant(self):
         playlist = """#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=640x360

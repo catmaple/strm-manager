@@ -144,9 +144,16 @@ def find_playback(raw, year, configured_kind, own=None):
     year = str(year or "").strip()
     if own:
         choices = build_choices([own], base, season, year, configured_kind)
-        selected = probe.pick(choices, log) if choices else None
+        selected = select_playback_choice(choices)
         if selected:
-            log("  指定源选用线路:", selected["label"], len(selected["eps"]), "集")
+            log(
+                "  指定源采用条目信息:",
+                len(selected["eps"]),
+                "集",
+                "(播放时动态搜索播放源)"
+                if (cfg.get("playback") or {}).get("dynamic")
+                else selected["label"],
+            )
             return selected
         log("  指定源无可用线路,回退到 DecoTV 聚合搜索:", raw)
     cache_key = (base.casefold(), season, year, configured_kind)
@@ -161,13 +168,28 @@ def find_playback(raw, year, configured_kind, own=None):
     )
     log(f"  聚合搜索耗时 {time.time() - search_started:.1f}s: {base}")
     choices = build_choices(records, base, season, year, configured_kind)
-    selected = probe.pick(choices, log) if choices else None
+    selected = select_playback_choice(choices)
     _PLAYBACK_CACHE[cache_key] = selected
     if selected:
-        log("  聚合搜索选用线路:", selected["label"], len(selected["eps"]), "集")
+        log(
+            "  聚合搜索采用条目信息:",
+            len(selected["eps"]),
+            "集",
+            "(播放时动态搜索播放源)"
+            if (cfg.get("playback") or {}).get("dynamic")
+            else selected["label"],
+        )
     else:
         log("  DecoTV 聚合搜索未找到可用播放源:", raw)
     return selected
+
+
+def select_playback_choice(choices):
+    if not choices:
+        return None
+    if (cfg.get("playback") or {}).get("dynamic"):
+        return max(choices, key=lambda candidate: len(candidate["eps"]))
+    return probe.pick(choices, log)
 
 
 def get_score(v):
@@ -252,7 +274,7 @@ def process_item(st, kind, v, source_name="指定源"):
     if DRY:
         log(f"  [dry] 将加入: {r['full']} ({year}) {'剧集' if seasons.is_tv(r) else '电影'} {n}个")
     else:
-        folder, cnt = seasons.write_strm(r)
+        folder, cnt = seasons.write_strm(r, cfg)
         log(f"  + {folder} ({cnt}个)")
     st["claimed"][key] = vid
     st["seen"][vid] = n

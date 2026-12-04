@@ -211,7 +211,10 @@ def lookup(title, year, sources, cookie):
 
     try:
         cands = search(title, year, sources, cookie, buffered)
-        hit = probe.pick(cands, buffered) if cands else None
+        if cands and (cfg.get("playback") or {}).get("dynamic"):
+            hit = max(cands, key=lambda candidate: len(candidate["eps"]))
+        else:
+            hit = probe.pick(cands, buffered) if cands else None
     except Exception as error:
         buffered("  查找出错:", type(error).__name__)
         return None, lines, False
@@ -277,7 +280,9 @@ def main():
                     print(time.strftime("%F %T"), line, flush=True)
                 if not ok:
                     continue
-                if hit:
+                if hit and (cfg.get("playback") or {}).get("dynamic"):
+                    log(f"  采用 {len(hit['eps'])} 集的条目信息；播放时动态搜索播放源")
+                elif hit:
                     log("  选用线路:", hit.get("label"), "|", hit.get("_info"))
                 if not hit:
                     log("  未找到")
@@ -289,7 +294,7 @@ def main():
                     log(f"  [dry] 将生成: {hit['full']} ({hit['year']}) {len(hit['eps'])} 个")
                     added += 1
                     continue
-                folder, n = seasons.write_strm(hit)
+                folder, n = seasons.write_strm(hit, cfg)
                 log(f"  已生成: {folder} ({n} 个)")
                 state[key] = {"s": "ok", "t": now}
                 added += 1

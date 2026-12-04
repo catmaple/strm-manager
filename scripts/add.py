@@ -83,10 +83,18 @@ def main():
         print("没找到可用的 m3u8 资源")
         sys.exit(1)
     for c in groups.values():
-        best = probe.pick(c["lines"])
+        if (cfg.get("playback") or {}).get("dynamic"):
+            best = max(c["lines"], key=lambda line: len(line["eps"]))
+        else:
+            best = probe.pick(c["lines"])
         c["eps"] = best["eps"]
-        folder, n = seasons.write_strm(c)
-        print(f"已生成: {folder} ({n} 个) 线路 {best['label']}")
+        folder, n = seasons.write_strm(c, cfg)
+        source_note = (
+            "播放时动态搜索播放源"
+            if (cfg.get("playback") or {}).get("dynamic")
+            else f"线路 {best['label']}"
+        )
+        print(f"已生成: {folder} ({n} 个) {source_note}")
 
 
 if __name__ == "__main__":

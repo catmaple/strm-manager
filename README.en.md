@@ -2,9 +2,9 @@
 
 [简体中文](README.md) | English | [MIT License](LICENSE)
 
-This project integrates DecoTV, Jellyfin, and the STRM management tools in a Docker Compose stack. It retrieves playback links through DecoTV and user-configured sources, generates STRM files for Jellyfin libraries, and enables browsing and playback through the Jellyfin web interface and compatible client apps.
+This project integrates DecoTV, Jellyfin, and the STRM management tools in a Docker Compose stack. It generates STRM files for Jellyfin libraries; when playback is requested, STRM Manager searches DecoTV, validates candidate sources, and tries another candidate when one is unavailable.
 
-The project stores only configuration and media metadata locally. Generated `.strm` files contain playback links from sources configured by the user and that the user is authorized to use. The project does not download or store video files; playback availability depends on those services and sources.
+The project stores only configuration and media metadata locally. Generated `.strm` files contain a Manager resolver URL rather than a pre-saved video source URL. The project does not download or store video files; playback availability depends on those services and sources.
 
 **This project does not provide, host, or distribute video content or video sources.** Users are responsible for configuring sources and ensuring they have lawful access to the content they use.
 
@@ -178,6 +178,18 @@ Open `http://SERVER_IP:8096` and complete the initial setup.
 4. Consider disabling chapter-image extraction and Trickplay/preview generation to reduce probing of remote STRM streams.
 5. Create an API key under Dashboard → Advanced → API Keys and enter it in the STRM Manager configuration.
 6. The FFmpeg path is fixed at `/usr/lib/jellyfin-ffmpeg/ffmpeg`. The custom image installs the wrapper there and keeps the original executable as `/usr/lib/jellyfin-ffmpeg/ffmpeg.real`; do not try to change the path to `/wrapper/ffmpeg` in Jellyfin.
+7. In each library's settings, enable **TheMovieDb/TMDb** as a metadata and image provider and set the preferred metadata language to Simplified Chinese. Refresh metadata once for existing libraries. Jellyfin retrieves posters and descriptions from TMDb independently of DecoTV.
+
+New STRM files use `http://strm-manager:8080`, the Manager's Compose-network address, so Jellyfin must be able to reach the STRM Manager container. Existing STRM files retain their saved URLs. Preview and then migrate them with:
+
+```bash
+docker exec strm-manager python /opt/m3u/migrate_playback.py
+docker exec strm-manager python /opt/m3u/migrate_playback.py --apply
+```
+
+Original STRM files are backed up under `data/manager/backups/playback-migration/`; scan the Jellyfin libraries after migration. Whenever Jellyfin accesses a dynamic resolver URL, Manager searches and checks the HLS playlist and first segment. Media probing during a library scan may also trigger resolution. Up to 20 candidates are tried in DecoTV order; if all fail, Jellyfin receives an error. This fallback happens before playback starts and does not guarantee seamless switching after an in-progress stream fails.
+
+The resolver token is stored in Manager configuration and embedded in `.strm` URLs to authorize Jellyfin requests; do not expose `.strm` contents or Manager configuration.
 
 To check a real HLS stream with the wrapper, use a valid playback URL:
 
@@ -251,7 +263,7 @@ docker compose exec strm-manager python /opt/m3u/crawl.py --types
 
 `crawl.py --types` should list categories from configured sources. If `crawl.sources` is empty or a source is unreachable, fix the configuration before starting a full crawl.
 
-`auto.py` gets titles from `list_urls`, which carry no playback links, so for each title it searches all enabled, non-adult DecoTV sources through DecoTV's aggregated search (up to 4 titles in parallel) and picks the fastest route. `crawl.py` uses `crawl.sources` for categories and video metadata; the records returned by a source already include playback links, so it uses that record's routes directly (still probing them to drop dead routes) instead of searching per item, and falls back to the DecoTV aggregated search only when the record has no usable route. `recheck.py` later switches routes across all sources when a link breaks or needs optimizing. Configure valid DecoTV administrator credentials; without them, the aggregated search falls back to `cms_apis`.
+`auto.py` gets titles from `list_urls`, and `crawl.py` uses `crawl.sources` for categories and item/episode metadata. In dynamic resolver mode, these tasks no longer preselect or probe playback URLs for `.strm` files; DecoTV sources are searched and validated when playback is requested. With dynamic resolution disabled, the original route-probing behavior remains. Configure valid DecoTV administrator credentials; without them, aggregate search falls back to `cms_apis`.
 
 ## Test STRM generation and playback
 
@@ -283,14 +295,14 @@ docker compose exec strm-manager python /opt/m3u/recheck.py --dry --force
 docker compose exec strm-manager python /opt/m3u/stats.py --no-send
 ```
 
-Like the Telegram bot, `add.py` searches through DecoTV's aggregated search (`/api/search`) and automatically picks the fastest route. Without DecoTV administrator credentials, it falls back to `cms_apis`.
+`add.py` uses DecoTV's aggregated search (`/api/search`) to obtain item and episode metadata; in dynamic resolver mode it does not pre-probe or save the returned playback URLs. Without DecoTV administrator credentials, it falls back to `cms_apis`.
 
 ## Scheduled jobs, manual runs, and logs
 
 The default schedule uses the `TZ` time zone. The scheduled crawl uses `auto.py` by default; it can be switched to `crawl.py` in the console:
 
 - Daily batch crawl: random time between 01:00 and 03:59
-- Daily source recheck: random time between 05:00 and 06:59
+- Daily source recheck: random time between 05:00 and 06:59 (skipped in dynamic resolver mode)
 - Weekly statistics: random weekday, between 08:00 and 11:59
 
 To avoid every user hitting the video sources at the same moment, these times are generated randomly on first start and saved to `config.json`; they then stay fixed, and configs that already store explicit times are not changed. They can be changed in the web form.
@@ -301,7 +313,7 @@ Only one job runs at a time. Scheduled jobs that fall due in the same minute are
 
 TV episode numbers in generated STRM files (`S01E04`) follow the episode names reported by the source (`第4集`, `EP04`, `04`), so a source with missing episodes or extras does not shift later episodes. Trailers, featurettes, and specials (预告/花絮/特辑) are ignored. If names cannot be parsed, files are numbered by position. STRM files are written atomically, so Jellyfin never reads a half-written file.
 
-When the current playback URL is unavailable or needs optimization, `recheck.py` uses `decotv_search.py` to search all enabled non-adult DecoTV sources and probe matching candidates. If DecoTV administrator credentials are not configured, it falls back to `cms_apis`.
+In dynamic resolver mode, `recheck.py` skips fixed-URL rechecks because every playback request searches and validates candidates again. With dynamic resolution disabled, it continues to recheck and update fixed playback URLs.
 
 After a scheduled batch crawl (`auto.py` or `crawl.py`) completes successfully, movie reorganization runs automatically; there is no separate console button. It scans the TV library for single-season, single-file candidates and moves an item to Movies only when the configured CMS confirms it is a movie and its category, title/year, and STRM playback URL match unambiguously. Multi-episode directories, uncertain matches, and destination conflicts are left untouched and logged.
 
@@ -329,17 +341,17 @@ To use the Telegram bot, configure `telegram.token` and at least one authorized 
 | Command or action | What it does |
 |---|---|
 | `/stats` or `/status` | Replies with movie/TV counts, crawl progress, source health, disk space, and DecoTV/Jellyfin status. It only reports the current state; it does not update the weekly statistics snapshot. |
-| Type and send a title directly (no `/` command needed), for example `Example Movie` | Reuses the DecoTV page's aggregated search, relevance ranking, and source+ID deduplication. Results for the same version (title + season + year) are merged across sources, and each button shows resolution and response time. If there are more than 12 distinct versions, only the first 12 are shown with a hint to refine the keywords (for example, add a subtitle). Selecting a version lists the available m3u8 routes; choose one to create STRM files and request a Jellyfin library scan. |
-| `/add TITLE` | Searches for a title; skips version selection only when there is a unique match. It always lets you choose the playback route before adding. |
+| Type and send a title directly (no `/` command needed), for example `Example Movie` | Reuses the DecoTV page's aggregated search, relevance ranking, and source+ID deduplication. Results for the same version (title + season + year) are merged across sources, and each button shows resolution and response time. If there are more than 12 distinct versions, only the first 12 are shown with a hint to refine the keywords (for example, add a subtitle). Selecting a version creates dynamic resolver STRM files and requests a Jellyfin library scan; sources are searched and validated when playback starts. |
+| `/add TITLE` | Searches for a title; skips version selection only when there is a unique match. It creates dynamic resolver STRM files; Manager finds a source when playback starts. |
 | `/delete TITLE` | Finds local movie/TV items, asks you to select a target and confirm; removes the selected movie folder or TV season folder (`.strm`, posters, NFO and all other files). Deleting a series' last season also removes the series folder and its posters; series-level artwork is kept while other seasons remain. |
-| `/edit TITLE` | Finds a local item and searches all available DecoTV sources; lists measured speed and detectable HLS resolution. Selecting a source updates the matching STRM URLs. TV options exclude sources with fewer episodes than the local files. |
+| `/edit TITLE` | In dynamic resolver mode, manual source switching is unnecessary: candidates are searched and validated for each playback. Manual route selection remains available when dynamic resolution is disabled. |
 | `/migrate` | Previews migration of legacy TV season folders; click the confirmation button to move files when migration candidates are found. |
 | `/scan` | Requests a Jellyfin library scan. |
 | `/crawl` | Runs one source-category crawl, capped at 30 new items. |
 | `/auto` | Runs one DecoTV chart/list crawl. |
-| `/recheck` | Runs a source recheck. |
+| `/recheck` | Skips fixed-route rechecks in dynamic resolver mode; runs a recheck when dynamic resolution is disabled. |
 
-Telegram and `auto.py` use an authenticated DecoTV administrator session to read all enabled, non-adult DecoTV sources and search them through DecoTV's aggregated search; `crawl.py` uses the playback links in the source's own records and only falls back to that search when needed. Playback search is not limited to the single `cms_apis` source selected in the web UI. The source list is refreshed for each search/task run. `crawl.sources` continues to supply categories and video metadata; `auto.py` still gets its title list from `list_urls`. Without DecoTV administrator credentials, playback searches fall back to `cms_apis`. If no Jellyfin API key is configured, wait for Jellyfin's scheduled scan or trigger a library scan manually. Only search for and add content you are authorized to access.
+At playback time, Manager uses an authenticated DecoTV administrator session to read all enabled, non-adult sources and search them through DecoTV's aggregate endpoint. It matches by title, year, and episode, then probes HLS before redirecting; the source list is refreshed for each playback resolution. Without DecoTV administrator credentials, searches fall back to `cms_apis`. `crawl.sources` continues to supply categories and video metadata; `auto.py` still gets its title list from `list_urls`. If no Jellyfin API key is configured, wait for Jellyfin's scheduled scan or trigger a library scan manually. Only search for and add content you are authorized to access.
 
 To obtain your Chat ID, send a message to the bot and read `message.chat.id` from the Telegram Bot API `getUpdates` response. Treat the Bot Token like a password. Never share API URLs containing the token, terminal output, or screenshots that expose it.
 

@@ -7,25 +7,25 @@ TIMEOUT = 8
 SAMPLE = 2
 
 
-def _open(url):
+def _open(url, timeout=TIMEOUT):
     # 播放地址来自第三方 CMS，只允许 http(s)，避免 file:// 等协议被利用
     if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
         raise ValueError("unsupported URL scheme")
     return urllib.request.urlopen(
-        urllib.request.Request(url, headers={"User-Agent": UA}), timeout=TIMEOUT)
+        urllib.request.Request(url, headers={"User-Agent": UA}), timeout=timeout)
 
 
-def _get_text(url):
+def _get_text(url, timeout=TIMEOUT):
     t0 = time.time()
-    with _open(url) as r:
+    with _open(url, timeout) as r:
         ttfb = time.time() - t0
         data = r.read(2 * 1024 * 1024)
     return data.decode("utf-8", "ignore"), ttfb
 
 
-def _download(url, limit=16 * 1024 * 1024, deadline=12.0):
+def _download(url, limit=16 * 1024 * 1024, deadline=12.0, timeout=TIMEOUT):
     t0, n, complete = time.time(), 0, True
-    with _open(url) as r:
+    with _open(url, timeout) as r:
         while True:
             chunk = r.read(65536)
             if not chunk:
@@ -69,6 +69,30 @@ def _parse_media(text, base):
             segs.append((dur, urllib.parse.urljoin(base, ln)))
             dur = 0.0
     return segs
+
+
+def available(url, timeout=4.0):
+    """快速确认 HLS 清单可读且首个切片有数据。"""
+    try:
+        text, _ = _get_text(url, timeout)
+        if "#EXT-X-STREAM-INF" in text:
+            sub, _resolution = _parse_master(text, url)
+            if not sub:
+                return False
+            url = sub
+            text, _ = _get_text(url, timeout)
+        segments = _parse_media(text, url)
+        if not segments:
+            return False
+        size, _elapsed, _complete = _download(
+            segments[0][1],
+            limit=64 * 1024,
+            deadline=timeout,
+            timeout=timeout,
+        )
+        return size > 0
+    except Exception:
+        return False
 
 
 def score(url):

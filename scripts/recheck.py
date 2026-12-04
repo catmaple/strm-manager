@@ -266,6 +266,9 @@ def notify(text):
 
 
 def main():
+    if (cfg.get("playback") or {}).get("dynamic"):
+        log("动态播放地址会在播放时解析和验证，跳过定时线路复测。")
+        return
     items = scan_library()
     if ONLY:
         items = [i for i in items if ONLY in i["folder"]]

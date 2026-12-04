@@ -40,6 +40,25 @@ class CrawlOwnRecordTests(unittest.TestCase):
     def setUp(self):
         crawl._PLAYBACK_CACHE.clear()
 
+    def test_dynamic_mode_uses_episode_metadata_without_probing_a_route(self):
+        choices = [
+            {"label": "Short", "eps": [("第1集", "https://a.example/1.m3u8")]},
+            {
+                "label": "Complete",
+                "eps": [
+                    ("第1集", "https://b.example/1.m3u8"),
+                    ("第2集", "https://b.example/2.m3u8"),
+                ],
+            },
+        ]
+        with patch.dict(crawl.cfg, {"playback": {"dynamic": True}}), patch.object(
+            crawl.probe, "pick"
+        ) as pick:
+            selected = crawl.select_playback_choice(choices)
+
+        self.assertEqual(selected, choices[1])
+        pick.assert_not_called()
+
     def test_uses_source_record_without_searching(self):
         with patch.object(crawl.probe, "pick", side_effect=first_choice), \
                 patch.object(crawl.decotv_search, "search_all") as search_all:

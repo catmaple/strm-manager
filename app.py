@@ -25,6 +25,13 @@ from waitress import serve
 
 DATA_DIR = Path(os.environ.get("STRM_DATA_DIR", "/data"))
 APP_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = Path("/opt/m3u")
+if not SCRIPT_DIR.is_dir():
+    SCRIPT_DIR = APP_DIR / "scripts"
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+import decotv_search
+import playback_resolver
 CONFIG_PATH = DATA_DIR / "config.json"
 LOG_DIR = DATA_DIR / "logs"
 BACKUP_DIR = DATA_DIR / "backups"
@@ -53,7 +60,9 @@ app.config.update(
 
 SECRET_KEYS = {"password", "admin_password", "token", "cookie", "api_key"}
 SECRET_MASK = "********"
-EXPECTED_OBJECTS = {"jellyfin", "telegram", "recheck", "crawl", "decotv", "scheduler"}
+EXPECTED_OBJECTS = {
+    "jellyfin", "telegram", "recheck", "crawl", "decotv", "scheduler", "playback"
+}
 EXPECTED_LISTS = {"list_urls", "cms_apis"}
 CRAWL_SKIP_REMARK_OPTIONS = [
     ("TC", "TC（枪版）"),
@@ -172,6 +181,28 @@ def validate_config(config):
             value = config["decotv"].get(key)
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"decotv.{key} 必须是字符串")
+    if "playback" in config and isinstance(config["playback"], dict):
+        playback = config["playback"]
+        if "dynamic" in playback and not isinstance(playback["dynamic"], bool):
+            raise ValueError("playback.dynamic 必须是 true 或 false")
+        for key in ("resolver_url", "token"):
+            value = playback.get(key)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"playback.{key} 必须是字符串")
+        if playback.get("dynamic") and playback.get("token") and len(playback["token"]) < 32:
+            raise ValueError("playback.token 至少需要 32 个字符")
+        resolver_url = playback.get("resolver_url", "")
+        if resolver_url:
+            parsed = urllib.parse.urlsplit(resolver_url)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.netloc
+                or parsed.username
+                or parsed.password
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError("playback.resolver_url 必须是有效的 HTTP(S) 基础地址")
     if "telegram" in config and isinstance(config["telegram"], dict):
         token = config["telegram"].get("token")
         if token is not None and not isinstance(token, str):
@@ -287,6 +318,26 @@ def ensure_schedule_defaults():
         pass
 
 
+def ensure_playback_defaults():
+    config = load_config()
+    playback = config.setdefault("playback", {})
+    if not isinstance(playback, dict):
+        raise ValueError("playback 必须是对象")
+    changed = False
+    if "dynamic" not in playback:
+        playback["dynamic"] = True
+        changed = True
+    if not playback.get("resolver_url"):
+        playback["resolver_url"] = "http://strm-manager:8080"
+        changed = True
+    if playback.get("dynamic") and not playback.get("token"):
+        playback["token"] = secrets.token_urlsafe(32)
+        changed = True
+    if changed:
+        save_config(config)
+    validate_config(config)
+
+
 def save_config(config):
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -324,7 +375,7 @@ def inject_csrf():
 
 @app.before_request
 def require_login():
-    if request.endpoint == "login" or request.endpoint == "static":
+    if request.endpoint in {"login", "static", "playback_resolve"}:
         return None
     if not session.get("authenticated"):
         return redirect(url_for("login", next=request.path))
@@ -892,6 +943,70 @@ def decotv_sources_api():
     return {"sources": sources, "message": ""}
 
 
+def playback_http_json(url, cookie=""):
+    headers = {"User-Agent": "Mozilla/5.0"}
+    if cookie:
+        headers["Cookie"] = cookie
+    request_object = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request_object, timeout=25) as response:
+        return json.load(response)
+
+
+@app.get("/playback/resolve")
+def playback_resolve():
+    config = load_config()
+    playback = config.get("playback") or {}
+    if not isinstance(playback, dict):
+        return "播放解析配置无效", 503
+    configured_token = str(playback.get("token") or "")
+    supplied_token = request.args.get("token", "")
+    if (
+        not configured_token
+        or not supplied_token
+        or len(supplied_token) > 256
+        or not hmac.compare_digest(
+            configured_token.encode("utf-8"), supplied_token.encode("utf-8")
+        )
+    ):
+        return "未授权的播放解析请求", 403
+
+    title = request.args.get("title", "").strip()
+    kind = request.args.get("kind", "")
+    year = request.args.get("year", "").strip()
+    if (
+        not title
+        or len(title) > 200
+        or kind not in {"movie", "tv"}
+        or (year and not re.fullmatch(r"\d{4}", year))
+    ):
+        return "无效的影片或剧集参数", 400
+    try:
+        season = int(request.args.get("season", "1"))
+        episode = int(request.args.get("episode", "1"))
+    except ValueError:
+        return "无效的季数或集数", 400
+    if not 1 <= season <= 99 or not 1 <= episode <= 9999:
+        return "季数或集数超出范围", 400
+
+    try:
+        target = playback_resolver.resolve(
+            config,
+            title,
+            year,
+            kind,
+            season,
+            episode,
+            playback_http_json,
+            lambda *parts: app.logger.info("%s", " ".join(map(str, parts))),
+        )
+    except LookupError as error:
+        return str(error), 503
+    except (OSError, ValueError, urllib.error.URLError) as error:
+        app.logger.warning("Playback source lookup failed: %s", type(error).__name__)
+        return "暂时无法查询 DecoTV 播放源，请稍后重试", 502
+    return redirect(target, code=302)
+
+
 @app.route("/api/generate_sources", methods=["POST"])
 def generate_sources_api():
     if not session.get("authenticated"):
@@ -1339,6 +1454,7 @@ def main():
         )
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
+    ensure_playback_defaults()
     ensure_schedule_defaults()
     atexit.register(shutdown)
     signal.signal(signal.SIGTERM, handle_shutdown_signal)

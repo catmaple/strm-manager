@@ -3,6 +3,7 @@ import stat
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest.mock import patch
 
@@ -86,6 +87,37 @@ class EpisodeNumberingTests(unittest.TestCase):
                 (season_dir / "示例剧 S01E04.strm").read_text(encoding="utf-8"),
                 "https://a.example/4.m3u8\n",
             )
+
+    def test_write_strm_uses_dynamic_resolver_for_each_episode(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tv_root = Path(temporary) / "tv"
+            record = {
+                "vod_play_url": (
+                    "第1集$https://a.example/1.m3u8#"
+                    "第2集$https://a.example/2.m3u8"
+                ),
+            }
+            (_, eps), = seasons.parse_play_lines(record)
+            config = {
+                "playback": {
+                    "dynamic": True,
+                    "resolver_url": "http://strm-manager:8080",
+                    "token": "x" * 32,
+                }
+            }
+            with patch.object(seasons, "TV_ROOT", str(tv_root)):
+                seasons.write_strm({
+                    "name": "示例剧", "full": "示例剧", "season": 2, "explicit": True,
+                    "year": "2024", "kind": "tv", "eps": eps,
+                }, config)
+
+            first = (tv_root / "示例剧 (2024)" / "Season 02" / "示例剧 S02E01.strm")
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(
+                first.read_text(encoding="utf-8").strip()
+            ).query)
+            self.assertEqual(query["title"], ["示例剧"])
+            self.assertEqual(query["season"], ["2"])
+            self.assertEqual(query["episode"], ["1"])
 
 
 class AtomicWriteTests(unittest.TestCase):

@@ -20,6 +20,11 @@
     "url": "http://jellyfin:8096",
     "api_key": ""
   },
+  "playback": {
+    "dynamic": true,
+    "resolver_url": "http://strm-manager:8080",
+    "token": ""
+  },
   "telegram": {
     "token": "",
     "allowed_chat_ids": []

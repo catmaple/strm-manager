@@ -598,6 +598,12 @@ def _line_urls(line):
 
 
 def show_edit_sources(chat, item):
+    if (cfg.get("playback") or {}).get("dynamic"):
+        say(
+            chat,
+            "动态播放源解析已开启；播放时会自动查找并切换可用源，无需手动换源。",
+        )
+        return
     query = item["name"]
     if item["kind"] == "tv":
         query += f" 第{item['season']}季"
@@ -809,14 +815,26 @@ def do_add(chat, c, line):
     folder, _ = seasons.write_strm({
         "name": c["name"], "full": c["full"], "season": c["season"],
         "explicit": c["explicit"], "year": c["year"], "kind": c["kind"],
-        "eps": line["eps"]})
+        "eps": line["eps"]}, cfg)
     ok = refresh_jellyfin()
     tail = "已通知 Jellyfin 扫描, 一两分钟后可观看。" if ok \
         else "未配置 Jellyfin api_key,请等它定时扫描或手动扫描。"
-    say(chat, f"✅ 已加入:{label(c)}\n线路:{line.get('label')}({line.get('_info', '')})\n目录:{folder}\n{tail}")
+    if (cfg.get("playback") or {}).get("dynamic"):
+        route = "播放时动态查找可用源"
+    else:
+        route = f"线路:{line.get('label')}({line.get('_info', '')})"
+    say(chat, f"✅ 已加入:{label(c)}\n{route}\n目录:{folder}\n{tail}")
 
 
 def show_add_sources(chat, c):
+    if (cfg.get("playback") or {}).get("dynamic"):
+        lines = c.get("lines") or []
+        if not lines:
+            say(chat, "没有可用的集数信息，无法创建 STRM 文件。")
+            return
+        line = max(lines, key=lambda candidate: len(candidate.get("eps") or []))
+        do_add(chat, c, line)
+        return
     say(chat, "正在测速可用线路，请稍候……")
     ranked = probe.rank(c["lines"], log)
     if not ranked:

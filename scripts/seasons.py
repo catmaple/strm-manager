@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, re, tempfile
+import os, re, tempfile, urllib.parse
 
 TV_ROOT = "/media/tv"
 MOVIE_ROOT = "/media/movies"
@@ -225,7 +225,26 @@ def atomic_write(path, text):
         raise
 
 
-def write_strm(r):
+def playback_url(config, title, year="", kind="movie", season=1, episode=1):
+    playback = config.get("playback", {})
+    if not isinstance(playback, dict) or not playback.get("dynamic"):
+        return None
+    token = str(playback.get("token") or "").strip()
+    base_url = str(playback.get("resolver_url") or "http://strm-manager:8080").rstrip("/")
+    if not token:
+        raise ValueError("动态播放解析令牌未配置，请重启 STRM Manager 后重试")
+    params = {
+        "token": token,
+        "title": title,
+        "year": year,
+        "kind": kind,
+    }
+    if kind == "tv":
+        params.update({"season": str(season), "episode": str(episode)})
+    return f"{base_url}/playback/resolve?{urllib.parse.urlencode(params)}"
+
+
+def write_strm(r, config=None):
     """r: name(剧名/片名), full(带季标记的完整名), season, explicit, year, eps"""
     eps, year = r["eps"], r.get("year", "")
     if not is_tv(r):
@@ -233,12 +252,16 @@ def write_strm(r):
         folder = f"{name} ({year})" if year else name
         d = f"{MOVIE_ROOT}/{folder}"
         os.makedirs(d, exist_ok=True)
-        atomic_write(f"{d}/{folder}.strm", eps[0][1] + "\n")
+        url = playback_url(config or {}, r.get("name") or name, year) or eps[0][1]
+        atomic_write(f"{d}/{folder}.strm", url + "\n")
         return folder, len(eps)
     base, season = r["name"], r.get("season", 1)
     folder = find_series_dir(base, year, season)
     d = f"{TV_ROOT}/{folder}/Season {season:02d}"
     os.makedirs(d, exist_ok=True)
-    for number, url in number_episodes(eps):
+    for number, source_url in number_episodes(eps):
+        url = playback_url(
+            config or {}, base, year, "tv", season, number
+        ) or source_url
         atomic_write(f"{d}/{base} S{season:02d}E{number:02d}.strm", url + "\n")
     return f"{folder}/Season {season:02d}", len(eps)

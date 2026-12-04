@@ -2,9 +2,9 @@
 
 [English](README.en.md) | 简体中文 | [MIT 许可证](LICENSE)
 
-本项目将 DecoTV、Jellyfin 与 STRM 管理工具整合为一套 Docker Compose 服务：通过 DecoTV 和配置的视频源获取播放链接，生成 STRM 文件供 Jellyfin 建库，从而支持在 Jellyfin 网页端及兼容的客户端中浏览和播放在线视频。
+本项目将 DecoTV、Jellyfin 与 STRM 管理工具整合为一套 Docker Compose 服务：生成供 Jellyfin 建库的 STRM 文件；播放请求到来时，由 STRM Manager 通过 DecoTV 搜索并验证播放源，源不可用时继续尝试其他候选源。
 
-项目只在本地保存配置和媒体信息；生成的 `.strm` 文件仅包含用户自行配置、且有权使用的视频源播放链接。项目不下载或保存视频文件本身，播放可用性取决于相应服务和来源。
+项目只在本地保存配置和媒体信息；生成的 `.strm` 文件包含 Manager 的动态解析地址，不预先保存视频源播放地址。项目不下载或保存视频文件本身，播放可用性取决于相应服务和来源。
 
 **本项目不提供、托管或分发任何视频内容，也不包含视频源。** 用户需自行配置并确保其对所使用的视频源和内容具有合法访问权限。
 
@@ -212,6 +212,18 @@ docker exec jellyfin /usr/lib/jellyfin-ffmpeg/ffmpeg -version
 4. 可关闭章节图片提取和 Trickplay/预览图生成，避免 Jellyfin 对远程 STRM 流进行大量探测。
 5. 在 Dashboard → Advanced → API Keys 创建 API Key，稍后填入管理网页的 `jellyfin.api_key`。
 6. Jellyfin 的 FFmpeg path 固定为 `/usr/lib/jellyfin-ffmpeg/ffmpeg`，无需也无法在网页中改成 `/wrapper/ffmpeg`。项目构建的 Jellyfin 镜像会将包装脚本安装到这个固定路径，并把原版 FFmpeg 保留为 `/usr/lib/jellyfin-ffmpeg/ffmpeg.real`。
+7. 在电影库和节目库的媒体库设置中启用 **TheMovieDb/TMDb** 元数据及图片提供方，并将首选元数据语言设为简体中文。已有媒体库可执行一次“刷新元数据”；海报和简介由 Jellyfin 从 TMDb 获取，与 DecoTV 播放源数据无关。
+
+新生成的 `.strm` 会请求 `http://strm-manager:8080`（Compose 网络内地址），因此 Jellyfin 容器必须能访问 STRM Manager。已有 `.strm` 仍保存旧的固定地址；如需转换，先预览再执行：
+
+```bash
+docker exec strm-manager python /opt/m3u/migrate_playback.py
+docker exec strm-manager python /opt/m3u/migrate_playback.py --apply
+```
+
+转换前的 STRM 文件会备份到 `data/manager/backups/playback-migration/`；转换后请在 Jellyfin 中扫描媒体库。Jellyfin 每次访问动态解析地址时都会搜索和检查 HLS 清单/首个片段，媒体库扫描期间的媒体探测也可能触发解析；最多按 DecoTV 返回顺序尝试 20 条候选源。候选均不可用时，Jellyfin 会收到错误。此回退发生在播放开始前，不保证播放中断后无缝切换。
+
+解析令牌保存在 Manager 配置中，并嵌入 `.strm` 地址用于 Jellyfin 与 Manager 之间的授权；请勿公开 `.strm` 文件内容或 Manager 配置。
 
 如需网页端播放带特殊 HLS 切片后缀的流，可用真实 m3u8 地址测试已安装到 Jellyfin 固定路径的包装器：
 
@@ -288,7 +300,7 @@ docker compose exec strm-manager python /opt/m3u/crawl.py --types
 
 `crawl.py --types` 应列出已配置源的分类。没有配置 `crawl.sources` 或源接口无法访问时，先回管理网页修正配置，不要开始大批量抓取。
 
-`auto.py` 从 `list_urls` 获取待处理片名，没有播放链接，因此对每个片名读取 DecoTV 中所有已启用的非成人视频源并通过 DecoTV 聚合搜索，最多 4 个片名并发查找，并选取最快线路。`crawl.py` 使用 `crawl.sources` 获取分类和视频 metadata，源返回的记录已包含播放链接，直接使用该记录的线路（仍会测速剔除失效线路），不再逐条搜索；只有该记录没有可用线路时才回退到 DecoTV 聚合搜索。之后的 `recheck.py` 会在线路失效或需要优化时跨所有源换线。请配置有效的 DecoTV 管理员凭证；凭证缺失时聚合搜索会回退到 `cms_apis`。
+`auto.py` 从 `list_urls` 获取片名，`crawl.py` 使用 `crawl.sources` 获取分类和条目/集数信息。动态解析模式下，这些任务不再为 `.strm` 预先选定或探测播放地址；真正播放时才通过 DecoTV 聚合搜索并验证来源。关闭动态解析时，任务仍使用原来的测速选线行为。请配置有效的 DecoTV 管理员凭证；凭证缺失时聚合搜索会回退到 `cms_apis`。
 
 网页上的 Dry Run 运行 `crawl.py --dry`，同步执行并直接在页面显示结果（最长 300 秒，超时会终止并显示超时前的输出）；它使用配置的临时副本，不改动 `config.json`，也不保存抓取状态。定时任务在后台排队运行，不要求立即出结果；可在“定时任务”区域选择是否发送定时任务 Telegram 通知。未勾选时定时任务不发送通知，手动启动任务的通知行为不受影响。
 
@@ -322,19 +334,19 @@ docker compose exec strm-manager python /opt/m3u/recheck.py --dry --force
 docker compose exec strm-manager python /opt/m3u/stats.py --no-send
 ```
 
-`add.py` 与 Telegram 一样使用 DecoTV 聚合搜索（`/api/search`）查找播放源，自动选取最快线路；未配置 DecoTV 管理员凭证时回退到 `cms_apis`。
+`add.py` 使用 DecoTV 聚合搜索（`/api/search`）获取条目和集数信息；动态解析模式下不会预先探测或保存搜索到的播放地址。未配置 DecoTV 管理员凭证时回退到 `cms_apis`。
 
 ## 9. 定时任务、手动运行和日志
 
 可在控制台的“定时任务”区域启用/禁用总开关和单项任务、设置运行时间，并选择批量扫描使用 `auto.py`（DecoTV 默认分类）或 `crawl.py`（已配置的视频源分类）。默认计划时间按 `.env` 中的 `TZ` 时区计算：
 
 - 每日批量扫描：随机分配在 01:00–03:59（默认 `auto.py`；也可在控制台选择 `crawl.py`）
-- 每日线路复测：随机分配在 05:00–06:59（`recheck.py`）
+- 每日线路复测：随机分配在 05:00–06:59（`recheck.py`；动态解析模式下自动跳过）
 - 每周统计：随机的星期几 08:00–11:59（`stats.py`）
 
 为避免所有用户在同一时刻集中访问视频源，上述时间在首次启动时随机生成并写入 `config.json`，之后保持不变；已显式保存过时间的配置不会被改动。可在网页表单中修改。配置保存后会在下一次调度时使用。页面上的“DecoTV抓取”“视频源抓取”“线路复测”“统计数量”按钮可分别手动启动对应任务。定时批量扫描（`auto.py` 或 `crawl.py`）成功结束后，会自动执行电影分类整理；网页不提供单独的整理按钮。整理会扫描 TV 目录中只有一季一集的候选，并通过已配置 CMS 的分类名称、片名/年份和 STRM 链接精确匹配确认电影后，自动移动到 Movies 目录。无法唯一确认、包含多集或目标文件冲突的内容会保留并记录日志，不会自动猜测或删除。
 
-`recheck.py` 在当前播放地址失效或需要优化时，会通过 `decotv_search.py` 搜索 DecoTV 中所有已启用的非成人视频源，并测速可匹配的候选线路；未配置 DecoTV 管理员凭证时回退到 `cms_apis`。
+动态解析模式下，`recheck.py` 不执行固定地址复测，因为每次播放都会重新搜索并验证候选源；关闭动态解析时，它仍可复测和更新固定播放地址。
 
 电影误入 TV 目录的常见原因是 CMS 分类被标记为“剧集”，或同一电影的多个播放线路被当作多集。抓取逻辑现会优先参考 CMS 条目类型和明确的季号；若分类信息缺失或含糊，仍会使用配置中的类型作为回退。建议同时检查 `crawl.sources` 的类别映射。
 
@@ -362,17 +374,17 @@ tail -n 100 data/manager/logs/recheck.log
 | 操作 | 说明 |
 |---|---|
 | `/stats` 或 `/status` | 查看媒体库电影/剧集数量、抓取进度、线路状态、磁盘空间及 DecoTV/Jellyfin 服务状态；此命令只查询并回复，不更新每周统计快照 |
-| 直接输入并发送片名（无需 `/` 命令），例如 `示例电影` | 复用 DecoTV 页面的聚合搜索、相关性排序和来源+ID 去重；同一版本（片名+季+年份）会合并不同来源线路，版本按钮显示分辨率与响应时间。若不同版本超过 12 个，仅展示前 12 个并提示细化关键词（如补充副标题）。选中版本后列出可用 m3u8 线路，由用户选择后生成 STRM 文件并尝试通知 Jellyfin 扫描 |
-| `/add 片名` | 搜索片名；只有唯一匹配时跳过版本选择，否则先选择版本；之后都会列出可选播放线路供用户选择 |
+| 直接输入并发送片名（无需 `/` 命令），例如 `示例电影` | 复用 DecoTV 页面的聚合搜索、相关性排序和来源+ID 去重；同一版本（片名+季+年份）会合并不同来源线路，版本按钮显示分辨率与响应时间。若不同版本超过 12 个，仅展示前 12 个并提示细化关键词（如补充副标题）。选中版本后生成动态解析 STRM，并尝试通知 Jellyfin 扫描；播放时再搜索和验证播放源 |
+| `/add 片名` | 搜索片名；只有唯一匹配时跳过版本选择，否则先选择版本；生成动态解析 STRM，播放时由 Manager 查找可用播放源 |
 | `/delete 片名` | 查找本地电影/剧集，先选择目标并二次确认；删除选中的电影目录或剧集季目录（含 `.strm`、海报、NFO 等全部文件）。删除剧集最后一个季时，连同剧集目录及其海报一并删除；还有其他季时保留剧集级海报 |
-| `/edit 片名` | 查找本地条目，搜索 DecoTV 全部可用来源；显示测速速度和可识别的 HLS 分辨率，选择线路后更新对应 STRM 播放地址。剧集会过滤掉集数少于本地文件数的线路 |
+| `/edit 片名` | 动态解析模式下无需手动换源：每次播放都会搜索和验证候选源；关闭动态解析时可继续手动选择线路 |
 | `/migrate` | 预览旧剧集季目录迁移；发现待迁移项后需点击确认才会执行文件移动 |
 | `/scan` | 请求 Jellyfin 扫描媒体库 |
 | `/crawl` | 手动运行一次视频源分类抓取，最多新增 30 部 |
 | `/auto` | 手动运行一次 DecoTV 榜单抓取 |
-| `/recheck` | 手动运行线路复测 |
+| `/recheck` | 动态解析模式下跳过固定线路复测；关闭动态解析时手动复测 |
 
-Telegram 和 `auto.py` 查找播放链接时，会使用 DecoTV 管理员会话读取所有已启用的非成人视频源并通过 DecoTV 聚合搜索；`crawl.py` 直接使用指定源返回记录中的播放链接，仅在需要时才回退到该搜索；播放源搜索不受网页中当前选中的单个 `cms_apis` 来源限制。来源列表会在每次任务运行/搜索时读取。`crawl.sources` 仍用于抓取分类和视频 metadata；`auto.py` 的片名清单仍来自 `list_urls`。若未配置 DecoTV 管理员凭证，播放源搜索会退回 `cms_apis` 中的来源。若未配置 Jellyfin API Key，生成 STRM 后需等待 Jellyfin 定时扫描，或在 Jellyfin 中手动扫描媒体库。请只搜索和添加自己有权访问的内容。
+播放时，Manager 会使用 DecoTV 管理员会话读取所有已启用的非成人视频源并通过 DecoTV 聚合搜索；按标题、年份及剧集/集数匹配候选地址，并在播放前探测 HLS。来源列表会在每次解析时读取；若未配置 DecoTV 管理员凭证，搜索会退回 `cms_apis` 中的来源。`crawl.sources` 仍用于抓取分类和视频 metadata；`auto.py` 的片名清单仍来自 `list_urls`。若未配置 Jellyfin API Key，生成 STRM 后需等待 Jellyfin 定时扫描，或在 Jellyfin 中手动扫描媒体库。请只搜索和添加自己有权访问的内容。
 
 获取 Chat ID 时，可先向机器人发送一条消息，再通过 Telegram Bot API 的 `getUpdates` 响应读取 `message.chat.id`。Bot Token 是密码，不要把带 Token 的 API URL、终端输出或截图分享给他人；配置完授权 ID 后不要再公开 Token。
 

@@ -123,6 +123,19 @@ class ConfigWebTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn("/login", response.headers["Location"])
 
+    def test_playback_defaults_create_and_retain_a_private_token(self):
+        self.config_path.write_text("{}", encoding="utf-8")
+
+        manager.ensure_playback_defaults()
+        first = json.loads(self.config_path.read_text(encoding="utf-8"))["playback"]
+        manager.ensure_playback_defaults()
+        second = json.loads(self.config_path.read_text(encoding="utf-8"))["playback"]
+
+        self.assertTrue(first["dynamic"])
+        self.assertEqual(first["resolver_url"], "http://strm-manager:8080")
+        self.assertGreaterEqual(len(first["token"]), 32)
+        self.assertEqual(first["token"], second["token"])
+
     def test_admin_login_sets_authenticated_session(self):
         with patch.object(manager, "ADMIN_USER", "admin"), patch.object(
             manager, "ADMIN_PASSWORD", "test-password-long"
@@ -1044,6 +1057,40 @@ class ConfigWebTests(unittest.TestCase):
         self.authenticate()
         response = self.client.post("/", data={"config_json": "{}"})
         self.assertEqual(response.status_code, 400)
+
+    def test_playback_resolver_requires_token_without_browser_login(self):
+        config = dict(self.initial)
+        config["playback"] = {"dynamic": True, "token": "p" * 32}
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+        response = self.client.get(
+            "/playback/resolve?token=wrong&title=Example&kind=movie"
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_playback_resolver_redirects_after_search(self):
+        config = dict(self.initial)
+        config["playback"] = {"dynamic": True, "token": "p" * 32}
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+        with patch.object(
+            manager.playback_resolver,
+            "resolve",
+            return_value="https://video.example/index.m3u8",
+        ) as resolve:
+            response = self.client.get(
+                "/playback/resolve",
+                query_string={
+                    "token": "p" * 32,
+                    "title": "Example Movie",
+                    "year": "2024",
+                    "kind": "movie",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "https://video.example/index.m3u8")
+        self.assertEqual(resolve.call_args.args[1:5], ("Example Movie", "2024", "movie", 1))
 
 
 if __name__ == "__main__":
